@@ -1,0 +1,21 @@
+[project]
+name = "asf-services"
+version = "0.1.0"
+description = "Agents and Lambda handlers for the Agentic Software Factory"
+requires-python = ">=3.12"
+dependencies = [
+  "strands-agents>=1.69",
+  "bedrock-agentcore>=1.30",
+  "boto3>=1.40",
+  "pydantic>=2.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["factory*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

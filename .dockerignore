@@ -1,0 +1,9 @@
+**/node_modules
+**/cdk.out
+**/dist
+**/.venv
+**/__pycache__
+.git
+web
+infra
+services/tests
