@@ -1,0 +1,24 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AppServices",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:*", "cloudfront:*", "dynamodb:*", "lambda:*", "logs:*", "s3:*", "sqs:*", "events:*",
+        "ssm:GetParameter", "ssm:GetParameters"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "OnlyGeneratedAppRoles",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole", "iam:DeleteRole", "iam:GetRole", "iam:TagRole", "iam:UntagRole", "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy", "iam:DeleteRolePolicy", "iam:GetRolePolicy", "iam:AttachRolePolicy", "iam:DetachRolePolicy",
+        "iam:PassRole"
+      ],
+      "Resource": "arn:aws:iam::*:role/asf-*"
+    }
+  ]
+}
