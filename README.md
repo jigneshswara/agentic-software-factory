@@ -16,8 +16,9 @@ Plan and architecture: [Agentic Software Factory on AWS](https://claude.ai/artif
 5. **Developer agent** builds the app on a fixed template stack (React, API Gateway, Lambda, DynamoDB, CDK).
 6. **Reviewer agent** reviews the code; the **fixer agent** fixes blocker and major findings, up to the tier's round limit.
 7. *Deploy gate* (production).
-8. **CodeBuild** installs, builds, runs the tests and runs `cdk deploy` into the target account. Failures go back to the fixer with the build log.
-9. **Smoke test** checks the live web app, the API health route and the web config, then writes a delivery report.
+8. **Sandboxed build** (CodeBuild with no AWS permissions) installs, builds, tests and synthesizes the app's CDK assembly. It reaches only this run's files, through short-lived presigned URLs.
+9. **Trusted deploy** (a separate CodeBuild project that runs no generated code) checks the assembly (one stack, allowed resource types, no broad or IAM-granting policies, no Docker assets) and deploys it to the target account. Build, check and deploy failures go back to the fixer with the log.
+10. **Smoke test** checks the live web app, the API health route and the web config, then writes a delivery report.
 
 Step Functions runs each brief as one execution. Agents run in Amazon Bedrock AgentCore Runtime with
 Claude models on Bedrock, and report back to Step Functions with a task token, so a stage can run for
@@ -59,9 +60,16 @@ aws cognito-idp admin-create-user --user-pool-id <UserPoolId output> \
 
 Open the `WebUrl` output, sign in, and start an app.
 
-**Deploying generated apps to another account:** bootstrap that account with
-`npx cdk bootstrap aws://<TARGET>/us-east-1 --trust <PLATFORM_ACCOUNT> --cloudformation-execution-policies arn:aws:iam::aws:policy/AdministratorAccess`
-(narrow the policy for production), then deploy with `npx cdk deploy -c targetAccount=<TARGET>`.
+**Where generated apps deploy:** use a separate sandbox account for generated apps where you can.
+Create the scoped policy in [`infra/target-execution-policy.json`](infra/target-execution-policy.json)
+in that account (it allows the template's services and IAM roles named `asf-*` only), then bootstrap it:
+
+```bash
+aws iam create-policy --policy-name asf-cfn-execution --policy-document file://infra/target-execution-policy.json
+npx cdk bootstrap aws://<TARGET>/us-east-1 --trust <PLATFORM_ACCOUNT> \
+  --cloudformation-execution-policies arn:aws:iam::<TARGET>:policy/asf-cfn-execution
+(cd infra && npx cdk deploy -c targetAccount=<TARGET>)
+```
 
 **Models:** defaults are Claude Opus 5.5 for the architect and reviewer, and Claude Sonnet 5.5 for the
 others. Override any role with an environment variable on the runtime, such as

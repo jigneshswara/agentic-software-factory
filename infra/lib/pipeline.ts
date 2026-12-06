@@ -11,6 +11,10 @@ export interface PipelineProps {
   gateFn: lambda.IFunction;
   statusFn: lambda.IFunction;
   verifyFn: lambda.IFunction;
+  prepareBuildFn: lambda.IFunction;
+  /** Sandbox with no AWS permissions: runs agent-written code (install, build, test, synth). */
+  buildProject: codebuild.IProject;
+  /** Trusted: checks the synthesized assembly and deploys it; runs no generated code. */
   deployProject: codebuild.IProject;
 }
 
@@ -20,7 +24,8 @@ const JP = sfn.JsonPath;
  * The run workflow: one execution per brief.
  *
  * requirements -> [spec gate] -> architecture -> [architecture gate] -> develop
- *   -> review <-> fix (up to maxFixRounds) -> [deploy gate] -> build+test+deploy <-> fix
+ *   -> review <-> fix (up to maxFixRounds) -> [deploy gate]
+ *   -> build+test+synth (sandbox) -> check+deploy (trusted) <-> fix
  *   -> verify -> succeeded
  *
  * Agent stages run on AgentCore Runtime and report back with the task token, so a stage can run
@@ -129,13 +134,29 @@ export class RunPipeline extends Construct {
     const deployGate = gate('ApproveDeploy', 'deploy');
     const firstBuild = new sfn.Pass(this, 'FirstBuildRound', { result: sfn.Result.fromObject({ n: 1 }), resultPath: '$.buildRound' });
     const markDeploying = status('MarkDeploying', { status: 'DEPLOYING', stage: 'build', message: 'Building, testing and deploying the app' });
-    const build = new tasks.CodeBuildStartBuild(this, 'BuildTestDeploy', {
-      project: props.deployProject,
+    const prepareBuild = new tasks.LambdaInvoke(this, 'PrepareBuild', {
+      lambdaFunction: props.prepareBuildFn,
+      payloadResponseOnly: true,
+      payload: sfn.TaskInput.fromObject({ runId: JP.stringAt('$.runId') }),
+      resultPath: '$.buildUrls',
+    });
+    const plain = (value: string) => ({ type: codebuild.BuildEnvironmentVariableType.PLAINTEXT, value });
+    const build = new tasks.CodeBuildStartBuild(this, 'BuildAndTest', {
+      project: props.buildProject,
       integrationPattern: sfn.IntegrationPattern.RUN_JOB,
       environmentVariablesOverride: {
-        RUN_ID: { type: codebuild.BuildEnvironmentVariableType.PLAINTEXT, value: JP.stringAt('$.runId') },
-        TIER: { type: codebuild.BuildEnvironmentVariableType.PLAINTEXT, value: JP.stringAt('$.tier') },
+        RUN_ID: plain(JP.stringAt('$.runId')),
+        TIER: plain(JP.stringAt('$.tier')),
+        SOURCE_URL: plain(JP.stringAt('$.buildUrls.sourceUrl')),
+        ASSEMBLY_URL: plain(JP.stringAt('$.buildUrls.assemblyUrl')),
+        LOG_URL: plain(JP.stringAt('$.buildUrls.logUrl')),
       },
+      resultPath: JP.DISCARD,
+    });
+    const deployApp = new tasks.CodeBuildStartBuild(this, 'CheckAndDeploy', {
+      project: props.deployProject,
+      integrationPattern: sfn.IntegrationPattern.RUN_JOB,
+      environmentVariablesOverride: { RUN_ID: plain(JP.stringAt('$.runId')) },
       resultPath: JP.DISCARD,
     });
     const fixBuild = stage('FixBuildFailure', 'fix', { 'round.$': '$.buildRound.n', reason: 'build' }, '$.last');
@@ -143,12 +164,14 @@ export class RunPipeline extends Construct {
       parameters: { 'n.$': 'States.MathAdd($.buildRound.n, 1)' },
       resultPath: '$.buildRound',
     });
-    build.addCatch(
-      new sfn.Choice(this, 'RetryBuild?')
-        .when(sfn.Condition.numberLessThanJsonPath('$.buildRound.n', '$.maxFixRounds'), fixBuild.next(nextBuild).next(markDeploying))
-        .otherwise(markFailed),
-      { resultPath: '$.error' },
-    );
+    // A failed build, test, assembly check or deploy goes back to the fixer with its log.
+    // Round n has had n-1 fixes, so "n <= maxFixRounds" allows exactly maxFixRounds fixes.
+    const retryBuild = new sfn.Choice(this, 'RetryBuild?')
+      .when(sfn.Condition.numberLessThanEqualsJsonPath('$.buildRound.n', '$.maxFixRounds'), fixBuild.next(nextBuild).next(markDeploying))
+      .otherwise(markFailed);
+    build.addCatch(retryBuild, { resultPath: '$.error' });
+    deployApp.addCatch(retryBuild, { resultPath: '$.error' });
+    prepareBuild.addCatch(markFailed, { resultPath: '$.error' });
 
     const verify = new tasks.LambdaInvoke(this, 'SmokeTest', {
       lambdaFunction: props.verifyFn,
@@ -170,8 +193,7 @@ export class RunPipeline extends Construct {
     }).next(new sfn.Fail(this, 'SmokeTestFailed', { error: 'SmokeTestFailed' }));
 
     const deploy = firstBuild.next(markDeploying);
-    markDeploying.next(build);
-    build.next(verify);
+    markDeploying.next(prepareBuild).next(build).next(deployApp).next(verify);
     verify.next(
       new sfn.Choice(this, 'SmokeTestsPassed?')
         .when(sfn.Condition.booleanEquals('$.verify.passed', true), succeeded)
@@ -194,7 +216,8 @@ export class RunPipeline extends Construct {
     review.next(
       new sfn.Choice(this, 'ReviewPassed?')
         .when(sfn.Condition.booleanEquals('$.review.passed', true), afterReview)
-        .when(sfn.Condition.numberLessThanJsonPath('$.round.n', '$.maxFixRounds'), fixReview.next(nextReview).next(review))
+        // Round n follows n-1 fixes, so "n <= maxFixRounds" allows exactly maxFixRounds fixes.
+        .when(sfn.Condition.numberLessThanEqualsJsonPath('$.round.n', '$.maxFixRounds'), fixReview.next(nextReview).next(review))
         // Out of fix rounds: let the build and tests decide rather than stall the run.
         .otherwise(afterReview),
     );

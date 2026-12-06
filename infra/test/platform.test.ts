@@ -35,7 +35,7 @@ test('the workflow has every stage, gate and the deploy step', () => {
   const definition = JSON.stringify(Object.values(machines)[0].Properties.DefinitionString);
   for (const state of [
     'Requirements', 'ApproveSpec', 'Architecture', 'ApproveArchitecture', 'Develop', 'Review',
-    'FixReviewFindings', 'ApproveDeploy', 'BuildTestDeploy', 'FixBuildFailure', 'SmokeTest', 'MarkSucceeded',
+    'FixReviewFindings', 'ApproveDeploy', 'PrepareBuild', 'BuildAndTest', 'CheckAndDeploy', 'FixBuildFailure', 'SmokeTest', 'MarkSucceeded',
   ]) {
     expect(definition).toContain(state);
   }
@@ -72,4 +72,23 @@ test('artifact bucket blocks public access and enforces TLS', () => {
     VersioningConfiguration: { Status: 'Enabled' },
     PublicAccessBlockConfiguration: Match.objectLike({ BlockPublicAcls: true, RestrictPublicBuckets: true }),
   });
+});
+
+test('the sandboxed build project cannot reach S3 or assume roles', () => {
+  const projects = template.findResources('AWS::CodeBuild::Project');
+  const sandbox = Object.values(projects).find((p: any) => p.Properties.Description.startsWith('Sandbox')) as any;
+  const roleId = sandbox.Properties.ServiceRole['Fn::GetAtt'][0];
+  const policies = Object.values(template.findResources('AWS::IAM::Policy')).filter((p: any) =>
+    p.Properties.Roles.some((r: any) => r.Ref === roleId),
+  );
+  const actions = policies.flatMap((p: any) => p.Properties.PolicyDocument.Statement.flatMap((s: any) => [].concat(s.Action)));
+  expect(actions.length).toBeGreaterThan(0); // CloudWatch Logs and reports only
+  for (const a of actions) expect(a).not.toMatch(/^(s3|sts|iam|dynamodb|states):/);
+});
+
+test('fix loops allow exactly maxFixRounds fixes', () => {
+  const machines = template.findResources('AWS::StepFunctions::StateMachine');
+  const definition = JSON.stringify(Object.values(machines)[0].Properties.DefinitionString);
+  expect(definition).toContain('NumericLessThanEqualsPath');
+  expect(definition).not.toContain('NumericLessThanPath');
 });
