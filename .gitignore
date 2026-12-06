@@ -1,0 +1,11 @@
+node_modules/
+.venv/
+__pycache__/
+*.pyc
+cdk.out/
+dist/
+.pytest_cache/
+out/
+*.log
+.env
+*.egg-info/
